@@ -1,26 +1,75 @@
+# ══════════════════════════════════════════════════════════════════════════════
+# WBGT Hitzebelastungsindex – Home Assistant Automations-Blueprint
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Installation:
+#   1. Diese Datei nach config/blueprints/automation/wbgt_blueprint.yaml kopieren
+#   2. HA neu starten oder Blueprints neu laden
+#   3. Einstellungen → Automationen → Blueprint-Automation erstellen → "WBGT" wählen
+#   4. Sensornamen eintragen, Automation speichern → fertig
+#
+# Was diese Automation tut:
+#   Sie aktualisiert vier Input-Helper (input_number / input_text) mit den
+#   berechneten WBGT-Werten, wann immer sich ein Eingangssensor ändert.
+#
+# Voraussetzung – folgende Helfer in HA anlegen (Einstellungen → Helfer).
+# WICHTIG: Die unique_id des Helfers wird beim Anlegen über die UI automatisch
+# vergeben. Beim manuellen Anlegen in YAML bitte unique_id eintragen:
+#
+#   input_number:
+#     wbgt_tw:
+#       name: WBGT Kühlgrenztemperatur
+#       unique_id: wbgt_helper_tw
+#       min: -50
+#       max: 100
+#       unit_of_measurement: "°C"
+#     wbgt_tg:
+#       name: WBGT Schwarzkugeltemperatur
+#       unique_id: wbgt_helper_tg
+#       min: -50
+#       max: 100
+#       unit_of_measurement: "°C"
+#     wbgt_index:
+#       name: WBGT Index
+#       unique_id: wbgt_helper_index
+#       min: -50
+#       max: 100
+#       unit_of_measurement: "°C"
+#   input_text:
+#     wbgt_warnstufe:
+#       name: WBGT Warnstufe
+#       unique_id: wbgt_helper_warnstufe
+#
+# Alternativ: Template-Sensoren direkt in configuration.yaml eintragen –
+# siehe wbgt_template_sensors.yaml (wird zusammen mit diesem Blueprint geliefert).
+# ══════════════════════════════════════════════════════════════════════════════
+
 blueprint:
   name: WBGT Hitzebelastungsindex
   description: >
-    Berechnet den WBGT-Index (Wet Bulb Globe Temperature) sowie Kühlgrenztemperatur (Tw),
-    Schwarzkugeltemperatur (Tg) und Hitzewarnstufe aus Wetterstationsdaten.
+    Berechnet WBGT-Index, Kühlgrenztemperatur (Tw), Schwarzkugeltemperatur (Tg)
+    und Hitzewarnstufe aus Wetterstationsdaten und schreibt die Ergebnisse in
+    Input-Helper.
 
     Formeln:
-      - Tw:   Stull (2011) aus Temperatur + relativer Feuchte
-      - Tg:   Dimiceli et al. aus Temperatur + Globalstrahlung + Wind
-      - WBGT: 0.7·Tw + 0.2·Tg + 0.1·T  (außen)  /  0.7·Tw + 0.3·Tg  (innen)
+      Tw   – Stull (2011) aus Temperatur + relativer Feuchte
+      Tg   – Dimiceli et al. (2011) aus Temperatur + Strahlung + Wind
+      WBGT – 0.7·Tw + 0.2·Tg + 0.1·T (außen) / 0.7·Tw + 0.3·Tg (innen)
 
-    Warnstufen nach ISO 7243:
-      - Unbedenklich:     WBGT < 22 °C
-      - Gering:           22–28 °C
-      - Mäßig:            28–33 °C
-      - Hoch:             33–38 °C
-      - Sehr hoch:        > 38 °C
-  domain: template
+    Warnstufen nach ISO 7243 (akklimatisiert, leichte Arbeit):
+      Unbedenklich  < 22 °C
+      Gering        22–28 °C
+      Mäßig         28–33 °C
+      Hoch          33–38 °C
+      Sehr hoch     > 38 °C
+
+  domain: automation
   author: "Generiert mit Claude / Anthropic"
   homeassistant:
     min_version: "2024.6.0"
 
   input:
+    # ── Eingangssensoren ────────────────────────────────────────────────────
     sensor_temperature:
       name: Lufttemperatur
       description: Sensor für die Lufttemperatur in °C.
@@ -38,20 +87,20 @@ blueprint:
           device_class: humidity
 
     sensor_solar:
-      name: Globalstrahlung
+      name: Globalstrahlung (nur Außen-Modus)
       description: >
         Sensor für die Sonneneinstrahlung in W/m².
-        Nur im Außen-Modus erforderlich — im Innen-Modus leer lassen.
+        Im Innen-Modus leer lassen.
       default: ""
       selector:
         entity:
           domain: sensor
 
     sensor_wind:
-      name: Windgeschwindigkeit
+      name: Windgeschwindigkeit (nur Außen-Modus)
       description: >
         Sensor für die Windgeschwindigkeit.
-        Nur im Außen-Modus erforderlich — im Innen-Modus leer lassen.
+        Im Innen-Modus leer lassen.
       default: ""
       selector:
         entity:
@@ -59,9 +108,7 @@ blueprint:
 
     wind_unit:
       name: Einheit der Windgeschwindigkeit
-      description: >
-        Wähle die Einheit deines Windsensors.
-        Die Berechnung erfolgt intern in m/s.
+      description: Wird intern automatisch in m/s umgerechnet.
       default: ms
       selector:
         select:
@@ -80,161 +127,160 @@ blueprint:
     outdoor_mode:
       name: Modus
       description: >
-        Außen (mit Sonnenstrahlung): WBGT = 0.7·Tw + 0.2·Tg + 0.1·T
-        Innen / Schatten:            WBGT = 0.7·Tw + 0.3·Tg
+        Außen: WBGT = 0.7·Tw + 0.2·Tg + 0.1·T  (Strahlung wird berücksichtigt)
+        Innen: WBGT = 0.7·Tw + 0.3·Tg           (Tg = T, kein Wind/Strahlung)
       default: outdoor
       selector:
         select:
           options:
-            - label: "Außen (Sonneneinstrahlung berücksichtigen)"
+            - label: "Außen (mit Sonneneinstrahlung)"
               value: outdoor
             - label: "Innen / Schatten"
               value: indoor
 
-    sensor_prefix:
-      name: Präfix für die erzeugten Sensoren
-      description: >
-        Präfix für die Namen der erzeugten Template-Sensoren.
-        Beispiel: "garten" erzeugt sensor.garten_wbgt, sensor.garten_tw usw.
-        Nur Kleinbuchstaben, Ziffern und Unterstriche verwenden.
-      default: wbgt
+    # ── Ausgabe-Helfer ──────────────────────────────────────────────────────
+    helper_tw:
+      name: Helfer – Kühlgrenztemperatur Tw
+      description: input_number-Helfer für die Kühlgrenztemperatur (°C).
       selector:
-        text:
+        entity:
+          domain: input_number
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Template-Sensoren
-# Dieses Blueprint erzeugt vier Sensoren:
-#   sensor.<prefix>_tw        – Kühlgrenztemperatur (Stull)
-#   sensor.<prefix>_tg        – Schwarzkugeltemperatur (Dimiceli)
-#   sensor.<prefix>_wbgt      – WBGT-Index
-#   sensor.<prefix>_warnstufe – Hitzewarnstufe als Text
-# ──────────────────────────────────────────────────────────────────────────────
+    helper_tg:
+      name: Helfer – Schwarzkugeltemperatur Tg
+      description: input_number-Helfer für die Schwarzkugeltemperatur (°C).
+      selector:
+        entity:
+          domain: input_number
 
-template:
-  - sensor:
-      # ── 1. Kühlgrenztemperatur Tw (Stull 2011) ──────────────────────────
-      - name: "{{ sensor_prefix }}_tw"
-        unique_id: "{{ sensor_prefix }}_tw"
-        unit_of_measurement: "°C"
-        device_class: temperature
-        state_class: measurement
-        icon: mdi:thermometer-water
-        availability: >
-          {{ states(sensor_temperature) not in ['unavailable','unknown','none']
-             and states(sensor_humidity)    not in ['unavailable','unknown','none'] }}
-        state: >
-          {% set T  = states(sensor_temperature) | float %}
-          {% set rH = states(sensor_humidity)    | float %}
-          {% set tw = T * (0.151977 * (rH + 8.313659) ** 0.5) | arctan
-                    + (T + rH) | arctan
-                    - (rH - 1.676331) | arctan
-                    + 0.00391838 * rH ** 1.5 * (0.023101 * rH) | arctan
-                    - 4.686035 %}
-          {{ tw | round(1) }}
+    helper_wbgt:
+      name: Helfer – WBGT-Index
+      description: input_number-Helfer für den WBGT-Index (°C).
+      selector:
+        entity:
+          domain: input_number
 
-      # ── 2. Schwarzkugeltemperatur Tg (Dimiceli et al. 2011) ─────────────
-      - name: "{{ sensor_prefix }}_tg"
-        unique_id: "{{ sensor_prefix }}_tg"
-        unit_of_measurement: "°C"
-        device_class: temperature
-        state_class: measurement
-        icon: mdi:sun-thermometer
-        availability: >
-          {% if outdoor_mode == 'outdoor' %}
-            {{ states(sensor_temperature) not in ['unavailable','unknown','none']
-               and sensor_solar != ''
-               and states(sensor_solar) not in ['unavailable','unknown','none']
-               and sensor_wind  != ''
-               and states(sensor_wind)  not in ['unavailable','unknown','none'] }}
-          {% else %}
-            {{ states(sensor_temperature) not in ['unavailable','unknown','none'] }}
-          {% endif %}
-        state: >
-          {% set T = states(sensor_temperature) | float %}
+    helper_warnstufe:
+      name: Helfer – Warnstufe
+      description: input_text-Helfer für die Hitzewarnstufe (Text).
+      selector:
+        entity:
+          domain: input_text
 
-          {% if outdoor_mode == 'outdoor' %}
-            {% set S     = states(sensor_solar) | float %}
-            {% set v_raw = states(sensor_wind)  | float %}
+# ── Automation-Metadaten ───────────────────────────────────────────────────
+# Die unique_id der Automation wird beim Speichern über die UI automatisch
+# vergeben. Beim manuellen Eintragen in automations.yaml bitte ergänzen:
+#   id: wbgt_hitzebelastung_<standort>   z.B. wbgt_hitzebelastung_garten
 
-            {# Windgeschwindigkeit in m/s umrechnen #}
-            {% if wind_unit == 'kmh' %}
-              {% set v = v_raw / 3.6 %}
-            {% elif wind_unit == 'mph' %}
-              {% set v = v_raw * 0.44704 %}
-            {% elif wind_unit == 'bft' %}
-              {# Beaufort-Mittelwerte nach WMO #}
-              {% set bft_ms = [0.3, 1.1, 2.5, 4.3, 6.0, 8.0, 10.5, 13.0,
-                               15.5, 18.5, 21.5, 25.0, 29.0] %}
-              {% set idx = [v_raw | int, 12] | min %}
-              {% set v = bft_ms[idx] %}
-            {% elif wind_unit == 'kn' %}
-              {% set v = v_raw * 0.51444 %}
-            {% else %}
-              {% set v = v_raw %}
-            {% endif %}
+# ── Trigger ────────────────────────────────────────────────────────────────
+trigger:
+  - id: trigger_temperature
+    platform: state
+    entity_id: !input sensor_temperature
 
-            {# Mindestwind 0.1 m/s um Division durch Null zu vermeiden #}
-            {% set v = [v, 0.1] | max %}
-            {% set tg = T + 0.25 * S / (1 + 1.7 * v ** 0.8) - 2.3 %}
-          {% else %}
-            {# Innen: kein Strahlungs- oder Windeinfluss, Tg = T #}
-            {% set tg = T %}
-          {% endif %}
-          {{ tg | round(1) }}
+  - id: trigger_humidity
+    platform: state
+    entity_id: !input sensor_humidity
 
-      # ── 3. WBGT-Index ────────────────────────────────────────────────────
-      - name: "{{ sensor_prefix }}_wbgt"
-        unique_id: "{{ sensor_prefix }}_wbgt"
-        unit_of_measurement: "°C"
-        device_class: temperature
-        state_class: measurement
-        icon: mdi:heat-wave
-        availability: >
-          {{ states(sensor_prefix ~ '_tw') not in ['unavailable','unknown','none']
-             and states(sensor_prefix ~ '_tg') not in ['unavailable','unknown','none'] }}
-        state: >
-          {% set T  = states(sensor_temperature)       | float %}
-          {% set tw = states(sensor_prefix ~ '_tw')    | float %}
-          {% set tg = states(sensor_prefix ~ '_tg')    | float %}
-          {% if outdoor_mode == 'outdoor' %}
-            {% set wbgt = 0.7 * tw + 0.2 * tg + 0.1 * T %}
-          {% else %}
-            {% set wbgt = 0.7 * tw + 0.3 * tg %}
-          {% endif %}
-          {{ wbgt | round(1) }}
+  - id: trigger_solar
+    platform: state
+    entity_id: !input sensor_solar
 
-      # ── 4. Warnstufe (Text) ──────────────────────────────────────────────
-      - name: "{{ sensor_prefix }}_warnstufe"
-        unique_id: "{{ sensor_prefix }}_warnstufe"
-        icon: mdi:alert-circle-outline
-        availability: >
-          {{ states(sensor_prefix ~ '_wbgt') not in ['unavailable','unknown','none'] }}
-        state: >
-          {% set w = states(sensor_prefix ~ '_wbgt') | float %}
-          {% if   w < 22 %} Unbedenklich
-          {% elif w < 28 %} Gering
-          {% elif w < 33 %} Mäßig
-          {% elif w < 38 %} Hoch
-          {% else %}         Sehr hoch
-          {% endif %}
-        attributes:
-          wbgt: "{{ states(sensor_prefix ~ '_wbgt') | float }}"
-          tw:   "{{ states(sensor_prefix ~ '_tw')   | float }}"
-          tg:   "{{ states(sensor_prefix ~ '_tg')   | float }}"
-          iso_7243_grenzwert_leichte_arbeit: >
-            {% set w = states(sensor_prefix ~ '_wbgt') | float %}
-            {% if   w < 22 %} Keine Einschränkung
-            {% elif w < 28 %} Beobachten
-            {% elif w < 33 %} Vorsicht
-            {% elif w < 38 %} Arbeitspausen empfohlen
-            {% else %}         Arbeit einstellen
-            {% endif %}
-          modus: "{{ outdoor_mode }}"
-          formel_tw:   "Stull (2011)"
-          formel_tg:   "Dimiceli et al. (2011)"
-          formel_wbgt: >
-            {% if outdoor_mode == 'outdoor' %}
-              0.7·Tw + 0.2·Tg + 0.1·T (ISO 7243, Außen)
-            {% else %}
-              0.7·Tw + 0.3·Tg (ISO 7243, Innen)
-            {% endif %}
+  - id: trigger_wind
+    platform: state
+    entity_id: !input sensor_wind
+
+  - id: trigger_ha_start
+    platform: homeassistant
+    event: start
+
+  - id: trigger_interval
+    platform: time_pattern
+    minutes: "/5"
+
+# ── Bedingung ──────────────────────────────────────────────────────────────
+condition:
+  - condition: template
+    value_template: >
+      {{ states(!input sensor_temperature) not in ['unavailable','unknown','none']
+         and states(!input sensor_humidity) not in ['unavailable','unknown','none'] }}
+
+# ── Aktion ─────────────────────────────────────────────────────────────────
+action:
+  - variables:
+      T:     "{{ states(!input sensor_temperature) | float(0) }}"
+      rH:    "{{ states(!input sensor_humidity)    | float(0) }}"
+      S:     "{{ states(!input sensor_solar)        | float(0) if !input sensor_solar != '' else 0 }}"
+      v_raw: "{{ states(!input sensor_wind)         | float(0) if !input sensor_wind  != '' else 0 }}"
+
+      # Windumrechnung in m/s
+      v_ms: >
+        {% set v = v_raw %}
+        {% if '!input wind_unit' == 'kmh' %}   {% set v = v / 3.6 %}
+        {% elif '!input wind_unit' == 'mph' %}  {% set v = v * 0.44704 %}
+        {% elif '!input wind_unit' == 'kn' %}   {% set v = v * 0.51444 %}
+        {% elif '!input wind_unit' == 'bft' %}
+          {% set bft_ms = [0.3,1.1,2.5,4.3,6.0,8.0,10.5,13.0,15.5,18.5,21.5,25.0,29.0] %}
+          {% set v = bft_ms[[v | int, 12] | min] %}
+        {% endif %}
+        {{ [v, 0.1] | max }}
+
+      # Tw – Stull (2011)
+      tw: >
+        {{ T * (0.151977 * (rH + 8.313659) ** 0.5) | arctan
+           + (T + rH) | arctan
+           - (rH - 1.676331) | arctan
+           + 0.00391838 * rH ** 1.5 * (0.023101 * rH) | arctan
+           - 4.686035 }}
+
+      # Tg – Dimiceli et al. (2011), nur Außen-Modus
+      tg: >
+        {% if '!input outdoor_mode' == 'outdoor' %}
+          {{ T + 0.25 * S / (1 + 1.7 * v_ms ** 0.8) - 2.3 }}
+        {% else %}
+          {{ T }}
+        {% endif %}
+
+      # WBGT
+      wbgt: >
+        {% if '!input outdoor_mode' == 'outdoor' %}
+          {{ 0.7 * tw + 0.2 * tg + 0.1 * T }}
+        {% else %}
+          {{ 0.7 * tw + 0.3 * tg }}
+        {% endif %}
+
+      # Warnstufe
+      warnstufe: >
+        {% if   wbgt < 22 %}Unbedenklich
+        {% elif wbgt < 28 %}Gering
+        {% elif wbgt < 33 %}Mäßig
+        {% elif wbgt < 38 %}Hoch
+        {% else            %}Sehr hoch{% endif %}
+
+  # Werte in Helfer schreiben
+  - service: input_number.set_value
+    target:
+      entity_id: !input helper_tw
+    data:
+      value: "{{ tw | round(1) }}"
+
+  - service: input_number.set_value
+    target:
+      entity_id: !input helper_tg
+    data:
+      value: "{{ tg | round(1) }}"
+
+  - service: input_number.set_value
+    target:
+      entity_id: !input helper_wbgt
+    data:
+      value: "{{ wbgt | round(1) }}"
+
+  - service: input_text.set_value
+    target:
+      entity_id: !input helper_warnstufe
+    data:
+      value: "{{ warnstufe | trim }}"
+
+mode: single
+max_exceeded: silent
