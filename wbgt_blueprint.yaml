@@ -1,0 +1,240 @@
+blueprint:
+  name: WBGT Hitzebelastungsindex
+  description: >
+    Berechnet den WBGT-Index (Wet Bulb Globe Temperature) sowie Kühlgrenztemperatur (Tw),
+    Schwarzkugeltemperatur (Tg) und Hitzewarnstufe aus Wetterstationsdaten.
+
+    Formeln:
+      - Tw:   Stull (2011) aus Temperatur + relativer Feuchte
+      - Tg:   Dimiceli et al. aus Temperatur + Globalstrahlung + Wind
+      - WBGT: 0.7·Tw + 0.2·Tg + 0.1·T  (außen)  /  0.7·Tw + 0.3·Tg  (innen)
+
+    Warnstufen nach ISO 7243:
+      - Unbedenklich:     WBGT < 22 °C
+      - Gering:           22–28 °C
+      - Mäßig:            28–33 °C
+      - Hoch:             33–38 °C
+      - Sehr hoch:        > 38 °C
+  domain: template
+  author: "Generiert mit Claude / Anthropic"
+  homeassistant:
+    min_version: "2024.6.0"
+
+  input:
+    sensor_temperature:
+      name: Lufttemperatur
+      description: Sensor für die Lufttemperatur in °C.
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+
+    sensor_humidity:
+      name: Relative Feuchte
+      description: Sensor für die relative Luftfeuchtigkeit in %.
+      selector:
+        entity:
+          domain: sensor
+          device_class: humidity
+
+    sensor_solar:
+      name: Globalstrahlung
+      description: >
+        Sensor für die Sonneneinstrahlung in W/m².
+        Nur im Außen-Modus erforderlich — im Innen-Modus leer lassen.
+      default: ""
+      selector:
+        entity:
+          domain: sensor
+
+    sensor_wind:
+      name: Windgeschwindigkeit
+      description: >
+        Sensor für die Windgeschwindigkeit.
+        Nur im Außen-Modus erforderlich — im Innen-Modus leer lassen.
+      default: ""
+      selector:
+        entity:
+          domain: sensor
+
+    wind_unit:
+      name: Einheit der Windgeschwindigkeit
+      description: >
+        Wähle die Einheit deines Windsensors.
+        Die Berechnung erfolgt intern in m/s.
+      default: ms
+      selector:
+        select:
+          options:
+            - label: "m/s"
+              value: ms
+            - label: "km/h"
+              value: kmh
+            - label: "mph"
+              value: mph
+            - label: "Beaufort (bft)"
+              value: bft
+            - label: "Knoten (kn)"
+              value: kn
+
+    outdoor_mode:
+      name: Modus
+      description: >
+        Außen (mit Sonnenstrahlung): WBGT = 0.7·Tw + 0.2·Tg + 0.1·T
+        Innen / Schatten:            WBGT = 0.7·Tw + 0.3·Tg
+      default: outdoor
+      selector:
+        select:
+          options:
+            - label: "Außen (Sonneneinstrahlung berücksichtigen)"
+              value: outdoor
+            - label: "Innen / Schatten"
+              value: indoor
+
+    sensor_prefix:
+      name: Präfix für die erzeugten Sensoren
+      description: >
+        Präfix für die Namen der erzeugten Template-Sensoren.
+        Beispiel: "garten" erzeugt sensor.garten_wbgt, sensor.garten_tw usw.
+        Nur Kleinbuchstaben, Ziffern und Unterstriche verwenden.
+      default: wbgt
+      selector:
+        text:
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Template-Sensoren
+# Dieses Blueprint erzeugt vier Sensoren:
+#   sensor.<prefix>_tw        – Kühlgrenztemperatur (Stull)
+#   sensor.<prefix>_tg        – Schwarzkugeltemperatur (Dimiceli)
+#   sensor.<prefix>_wbgt      – WBGT-Index
+#   sensor.<prefix>_warnstufe – Hitzewarnstufe als Text
+# ──────────────────────────────────────────────────────────────────────────────
+
+template:
+  - sensor:
+      # ── 1. Kühlgrenztemperatur Tw (Stull 2011) ──────────────────────────
+      - name: "{{ sensor_prefix }}_tw"
+        unique_id: "{{ sensor_prefix }}_tw"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer-water
+        availability: >
+          {{ states(sensor_temperature) not in ['unavailable','unknown','none']
+             and states(sensor_humidity)    not in ['unavailable','unknown','none'] }}
+        state: >
+          {% set T  = states(sensor_temperature) | float %}
+          {% set rH = states(sensor_humidity)    | float %}
+          {% set tw = T * (0.151977 * (rH + 8.313659) ** 0.5) | arctan
+                    + (T + rH) | arctan
+                    - (rH - 1.676331) | arctan
+                    + 0.00391838 * rH ** 1.5 * (0.023101 * rH) | arctan
+                    - 4.686035 %}
+          {{ tw | round(1) }}
+
+      # ── 2. Schwarzkugeltemperatur Tg (Dimiceli et al. 2011) ─────────────
+      - name: "{{ sensor_prefix }}_tg"
+        unique_id: "{{ sensor_prefix }}_tg"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:sun-thermometer
+        availability: >
+          {% if outdoor_mode == 'outdoor' %}
+            {{ states(sensor_temperature) not in ['unavailable','unknown','none']
+               and sensor_solar != ''
+               and states(sensor_solar) not in ['unavailable','unknown','none']
+               and sensor_wind  != ''
+               and states(sensor_wind)  not in ['unavailable','unknown','none'] }}
+          {% else %}
+            {{ states(sensor_temperature) not in ['unavailable','unknown','none'] }}
+          {% endif %}
+        state: >
+          {% set T = states(sensor_temperature) | float %}
+
+          {% if outdoor_mode == 'outdoor' %}
+            {% set S     = states(sensor_solar) | float %}
+            {% set v_raw = states(sensor_wind)  | float %}
+
+            {# Windgeschwindigkeit in m/s umrechnen #}
+            {% if wind_unit == 'kmh' %}
+              {% set v = v_raw / 3.6 %}
+            {% elif wind_unit == 'mph' %}
+              {% set v = v_raw * 0.44704 %}
+            {% elif wind_unit == 'bft' %}
+              {# Beaufort-Mittelwerte nach WMO #}
+              {% set bft_ms = [0.3, 1.1, 2.5, 4.3, 6.0, 8.0, 10.5, 13.0,
+                               15.5, 18.5, 21.5, 25.0, 29.0] %}
+              {% set idx = [v_raw | int, 12] | min %}
+              {% set v = bft_ms[idx] %}
+            {% elif wind_unit == 'kn' %}
+              {% set v = v_raw * 0.51444 %}
+            {% else %}
+              {% set v = v_raw %}
+            {% endif %}
+
+            {# Mindestwind 0.1 m/s um Division durch Null zu vermeiden #}
+            {% set v = [v, 0.1] | max %}
+            {% set tg = T + 0.25 * S / (1 + 1.7 * v ** 0.8) - 2.3 %}
+          {% else %}
+            {# Innen: kein Strahlungs- oder Windeinfluss, Tg = T #}
+            {% set tg = T %}
+          {% endif %}
+          {{ tg | round(1) }}
+
+      # ── 3. WBGT-Index ────────────────────────────────────────────────────
+      - name: "{{ sensor_prefix }}_wbgt"
+        unique_id: "{{ sensor_prefix }}_wbgt"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:heat-wave
+        availability: >
+          {{ states(sensor_prefix ~ '_tw') not in ['unavailable','unknown','none']
+             and states(sensor_prefix ~ '_tg') not in ['unavailable','unknown','none'] }}
+        state: >
+          {% set T  = states(sensor_temperature)       | float %}
+          {% set tw = states(sensor_prefix ~ '_tw')    | float %}
+          {% set tg = states(sensor_prefix ~ '_tg')    | float %}
+          {% if outdoor_mode == 'outdoor' %}
+            {% set wbgt = 0.7 * tw + 0.2 * tg + 0.1 * T %}
+          {% else %}
+            {% set wbgt = 0.7 * tw + 0.3 * tg %}
+          {% endif %}
+          {{ wbgt | round(1) }}
+
+      # ── 4. Warnstufe (Text) ──────────────────────────────────────────────
+      - name: "{{ sensor_prefix }}_warnstufe"
+        unique_id: "{{ sensor_prefix }}_warnstufe"
+        icon: mdi:alert-circle-outline
+        availability: >
+          {{ states(sensor_prefix ~ '_wbgt') not in ['unavailable','unknown','none'] }}
+        state: >
+          {% set w = states(sensor_prefix ~ '_wbgt') | float %}
+          {% if   w < 22 %} Unbedenklich
+          {% elif w < 28 %} Gering
+          {% elif w < 33 %} Mäßig
+          {% elif w < 38 %} Hoch
+          {% else %}         Sehr hoch
+          {% endif %}
+        attributes:
+          wbgt: "{{ states(sensor_prefix ~ '_wbgt') | float }}"
+          tw:   "{{ states(sensor_prefix ~ '_tw')   | float }}"
+          tg:   "{{ states(sensor_prefix ~ '_tg')   | float }}"
+          iso_7243_grenzwert_leichte_arbeit: >
+            {% set w = states(sensor_prefix ~ '_wbgt') | float %}
+            {% if   w < 22 %} Keine Einschränkung
+            {% elif w < 28 %} Beobachten
+            {% elif w < 33 %} Vorsicht
+            {% elif w < 38 %} Arbeitspausen empfohlen
+            {% else %}         Arbeit einstellen
+            {% endif %}
+          modus: "{{ outdoor_mode }}"
+          formel_tw:   "Stull (2011)"
+          formel_tg:   "Dimiceli et al. (2011)"
+          formel_wbgt: >
+            {% if outdoor_mode == 'outdoor' %}
+              0.7·Tw + 0.2·Tg + 0.1·T (ISO 7243, Außen)
+            {% else %}
+              0.7·Tw + 0.3·Tg (ISO 7243, Innen)
+            {% endif %}
